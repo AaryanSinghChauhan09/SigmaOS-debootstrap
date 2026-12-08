@@ -1,0 +1,18 @@
+[package]
+name = "SigmaOS-debootstrap"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Base system builder: Packages index resolution, .deb download/extract, apt sources"
+
+[lib]
+name = "sigmaos_debootstrap"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sigmaos-debootstrap"
+path = "src/main.rs"
+
+[dependencies]
+
+[workspace]

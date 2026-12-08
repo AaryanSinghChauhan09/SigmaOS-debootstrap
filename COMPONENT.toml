@@ -1,0 +1,16 @@
+[component]
+name = "SigmaOS-debootstrap"
+tier = 3
+stability = "beta"
+language = "rust"
+description = "Base system builder: Packages index resolution, .deb download/extract, apt sources"
+upstream = []
+
+[contract]
+provides = ["sigmaos-debootstrap"]
+depends_on = []
+
+[maturity]
+status = "Implemented"
+test_evidence = "cargo test"
+next_milestone = "debootstrap stages + qemu-user foreign arch"

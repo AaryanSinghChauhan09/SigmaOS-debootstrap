@@ -8,7 +8,7 @@ use sigmaos_debootstrap::{
     download_deb, extract_deb, parse_packages, plan, write_apt_config, DebError,
 };
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn usage() -> ! {
@@ -158,10 +158,7 @@ fn flate2_decode(data: &[u8]) -> std::io::Result<Box<dyn std::io::Read + Send>> 
         .output()?;
     let _ = std::fs::remove_file(&tmp);
     if !out.status.success() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "gzip -dc failed",
-        ));
+        return Err(std::io::Error::other("gzip -dc failed"));
     }
     Ok(Box::new(std::io::Cursor::new(out.stdout)))
 }

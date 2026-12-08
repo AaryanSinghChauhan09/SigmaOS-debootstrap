@@ -4,9 +4,7 @@
 //! dependency closure of requested packages, downloads .debs, extracts
 //! them into --target, and writes apt sources.
 
-use sigmaos_debootstrap::{
-    download_deb, extract_deb, parse_packages, plan, write_apt_config, DebError,
-};
+use sigmaos_debootstrap::{download_deb, extract_deb, parse_packages, plan, write_apt_config};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;

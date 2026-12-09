@@ -8,11 +8,11 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debootstrap
 - **Description:** Base system builder: Packages index resolution, .deb download/extract, apt sources
-- **Implementation:** Rust crate — 2 source file(s), ~521 LOC
+- **Implementation:** Rust crate — 2 source file(s), ~792 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** no `tests/` dir · **CI workflows:** 1
-- **Last commit:** docs: add AI-AGENT-STATUS.md (generated component status + agent rules) (18 minutes ago)
-- **Working tree:** 1 uncommitted change(s)
+- **Last commit:** debootstrap: Debian-fidelity fixes in dep resolution and .deb extraction (2 hours ago)
+- **Working tree:** clean
 
 ## Connection status
 

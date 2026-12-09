@@ -33,6 +33,10 @@ Inspired by: Debian debootstrap
   conventions where applicable — maintainer-script ordering
   (preinst/postinst/prerm/postrm), conffile handling,
   menu/doc registration, and clean upgrade/downgrade paths.
+- installer family: follow debian-installer/subiquity
+  conventions — preseed/autoinstall data formats, curtin
+  storage config, d-i component ordering, and
+  `--class`/`--components` selection semantics.
 Fleet-wide rules (apply to every change in this repo):
 
 - SigmaOS-native code and docs only — no upstream project references;

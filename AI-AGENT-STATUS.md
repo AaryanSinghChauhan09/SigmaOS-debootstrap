@@ -8,11 +8,11 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debootstrap
 - **Description:** Base system builder: Packages index resolution, .deb download/extract, apt sources
-- **Implementation:** Rust crate — 2 source file(s), ~792 LOC
+- **Implementation:** Rust crate — 2 source file(s), ~810 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** no `tests/` dir · **CI workflows:** 1
-- **Last commit:** docs: per-family Debian convention rules in agent status (2026-12-09)
-- **Working tree:** 1 uncommitted change(s)
+- **Last commit:** debootstrap: fix verrevcmp to canonical dpkg algorithm (2026-12-09)
+- **Working tree:** clean
 
 ## Connection status
 

@@ -210,57 +210,71 @@ pub fn deb_version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         }
     }
     fn verrevcmp(a: &str, b: &str) -> Ordering {
-        // order values: '~' = 0 sorts before everything, end-of-string = 1,
-        // all other bytes keep their value (all > 1)
-        fn order(c: Option<u8>) -> u8 {
+        // Canonical dpkg verrevcmp: order() maps NUL→0, '~'→-1,
+        // alphanumerics→ASCII, everything else→ASCII+256. Digit runs
+        // compare numerically after leading-zero stripping.
+        fn order(c: u8) -> i32 {
             match c {
-                None => 1,
-                Some(b'~') => 0,
-                Some(x) => x,
+                0 => 0,
+                b'~' => -1,
+                c if c.is_ascii_alphanumeric() => c as i32,
+                c => c as i32 + 256,
             }
         }
         let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
         loop {
-            let mut i = 0;
-            let mut j = 0;
-            loop {
-                let ca = order(a.get(i).copied());
-                let cb = order(b.get(j).copied());
-                if ca.is_ascii_digit() && cb.is_ascii_digit() {
-                    break;
+            let mut first_diff = 0i32;
+            // Non-digit portions char-by-char (digits compare via order()).
+            while a.first().is_some_and(|c| !c.is_ascii_digit())
+                || b.first().is_some_and(|c| !c.is_ascii_digit())
+            {
+                let ac = order(*a.first().unwrap_or(&0));
+                let bc = order(*b.first().unwrap_or(&0));
+                if ac != bc {
+                    return if ac < bc {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    };
                 }
-                if ca != cb {
-                    return ca.cmp(&cb);
+                if !a.is_empty() {
+                    a = &a[1..];
                 }
-                if i >= a.len() && j >= b.len() {
-                    return Ordering::Equal;
-                }
-                i += 1;
-                j += 1;
-            }
-            // digit run: compare numerically after stripping leading zeros
-            let sa = i;
-            while i < a.len() && a[i].is_ascii_digit() {
-                i += 1;
-            }
-            let sb = j;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            let na = a[sa..i].iter().skip_while(|&&c| c == b'0').count();
-            let nb = b[sb..j].iter().skip_while(|&&c| c == b'0').count();
-            if na != nb {
-                return na.cmp(&nb);
-            }
-            for k in 0..na {
-                let da = a[sa + k + (i - sa - na)];
-                let db = b[sb + k + (j - sb - nb)];
-                if da != db {
-                    return da.cmp(&db);
+                if !b.is_empty() {
+                    b = &b[1..];
                 }
             }
-            a = &a[i..];
-            b = &b[j..];
+            while a.first() == Some(&b'0') {
+                a = &a[1..];
+            }
+            while b.first() == Some(&b'0') {
+                b = &b[1..];
+            }
+            while a.first().is_some_and(u8::is_ascii_digit)
+                && b.first().is_some_and(u8::is_ascii_digit)
+            {
+                if first_diff == 0 {
+                    first_diff = *a.first().unwrap() as i32 - *b.first().unwrap() as i32;
+                }
+                a = &a[1..];
+                b = &b[1..];
+            }
+            if a.first().is_some_and(u8::is_ascii_digit) {
+                return Ordering::Greater;
+            }
+            if b.first().is_some_and(u8::is_ascii_digit) {
+                return Ordering::Less;
+            }
+            if first_diff != 0 {
+                return if first_diff < 0 {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+            if a.is_empty() && b.is_empty() {
+                return Ordering::Equal;
+            }
         }
     }
     let (ea, ra) = split_epoch(a);
@@ -600,6 +614,10 @@ mod tests {
         assert_eq!(deb_version_cmp("1:1.0", "2.0"), Greater); // epoch wins
         assert_eq!(deb_version_cmp("1.0~rc1", "1.0"), Less); // tilde pre-release
         assert_eq!(deb_version_cmp("1.0-1", "1.0-2"), Less); // revision
+                                                             // Verified against `dpkg --compare-versions`:
+        assert_eq!(deb_version_cmp("1.0a", "1.0.1"), Less); // '.' > letters
+        assert_eq!(deb_version_cmp("1.0-0", "1.0"), Equal); // "-0" == none
+        assert_eq!(deb_version_cmp("1a", "11"), Less);
     }
 
     #[test]

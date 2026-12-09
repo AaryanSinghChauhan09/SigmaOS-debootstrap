@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -53,13 +53,17 @@ impl From<std::io::Error> for DebError {
 pub fn parse_packages(text: &str) -> Vec<Package> {
     let mut out = Vec::new();
     let mut cur: BTreeMap<String, String> = BTreeMap::new();
-    let flush = |cur: &mut BTreeMap<String, String>, out: &mut Vec<Package>| {
+    let mut last_key: Option<String> = None;
+    let flush = |cur: &mut BTreeMap<String, String>,
+                 last_key: &mut Option<String>,
+                 out: &mut Vec<Package>| {
         if cur.is_empty() {
             return;
         }
         let name = cur.get("Package").cloned().unwrap_or_default();
         if name.is_empty() {
             cur.clear();
+            *last_key = None;
             return;
         }
         out.push(Package {
@@ -71,29 +75,31 @@ pub fn parse_packages(text: &str) -> Vec<Package> {
             pre_depends: split_deps(cur.get("Pre-Depends").map(|s| s.as_str()).unwrap_or("")),
         });
         cur.clear();
+        *last_key = None;
     };
     for line in text.lines() {
         if line.trim().is_empty() {
-            flush(&mut cur, &mut out);
+            flush(&mut cur, &mut last_key, &mut out);
+            continue;
+        }
+        // continuation lines start with space and may contain no ':'
+        if (line.starts_with(' ') || line.starts_with('\t')) && last_key.is_some() {
+            let lk = last_key.clone().unwrap();
+            let val = line.trim();
+            if let Some(existing) = cur.get_mut(&lk) {
+                existing.push(' ');
+                existing.push_str(val);
+            }
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_string();
             let val = v.trim().to_string();
-            // continuation lines start with space — append to previous key
-            if line.starts_with(' ') || line.starts_with('\t') {
-                if let Some(last) = cur.keys().last().cloned() {
-                    if let Some(existing) = cur.get_mut(&last) {
-                        existing.push(' ');
-                        existing.push_str(val.trim());
-                    }
-                }
-            } else {
-                cur.insert(key, val);
-            }
+            cur.insert(key.clone(), val);
+            last_key = Some(key);
         }
     }
-    flush(&mut cur, &mut out);
+    flush(&mut cur, &mut last_key, &mut out);
     out
 }
 
@@ -118,57 +124,272 @@ pub fn index_by_name(pkgs: &[Package]) -> BTreeMap<String, Vec<Package>> {
     m
 }
 
-/// Pick the best candidate from a dep group "name (>= ver)" or
-/// "name | other". Returns the chosen package name.
+/// One alternative inside a dependency group: `name (>= ver) [arch]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepAlt {
+    pub name: String,
+    pub constraint: Option<(String, String)>,
+    pub arch: Option<String>,
+}
+
+/// Split a Depends-style field into `|`-separated alternative groups.
+pub fn split_alternatives(group: &str) -> Vec<DepAlt> {
+    group
+        .split('|')
+        .filter_map(|alt| {
+            let alt = alt.trim();
+            if alt.is_empty() {
+                return None;
+            }
+            // arch qualifier: last [ ... ] group
+            let (rest, arch) = match alt.rfind('[') {
+                Some(i) if alt.ends_with(']') => {
+                    (alt[..i].trim(), Some(alt[i + 1..alt.len() - 1].to_string()))
+                }
+                _ => (alt, None),
+            };
+            // version constraint: first ( ... ) group
+            let (name, constraint) = match rest.find('(') {
+                Some(i) => {
+                    let name = rest[..i].trim().to_string();
+                    let inner = rest[i + 1..].trim_end_matches(')').trim();
+                    let mut it = inner.splitn(2, char::is_whitespace);
+                    let op = it.next().unwrap_or("").to_string();
+                    let ver = it.next().unwrap_or("").trim().to_string();
+                    (name, Some((op, ver)))
+                }
+                None => (rest.trim().to_string(), None),
+            };
+            if name.is_empty() {
+                return None;
+            }
+            Some(DepAlt {
+                name,
+                constraint,
+                arch,
+            })
+        })
+        .collect()
+}
+
+/// Debian arch-qualifier match: comma-separated terms, `!` negates,
+/// `any`/`linux-any` match everything (all SigmaOS arches are Linux).
+pub fn arch_matches(spec: &str, arch: &str) -> bool {
+    spec.split(',').any(|term| {
+        let t = term.trim();
+        if let Some(neg) = t.strip_prefix('!') {
+            !arch_term_matches(neg.trim(), arch)
+        } else {
+            arch_term_matches(t, arch)
+        }
+    })
+}
+
+fn arch_term_matches(term: &str, arch: &str) -> bool {
+    term == "any"
+        || term == "linux-any"
+        || term == arch
+        || (term.starts_with("any-") && &term[4..] == arch)
+}
+
+/// Debian version comparison (deb-version(7)): epoch, then upstream
+/// and revision compared in alternating non-digit/digit runs; `~`
+/// sorts before everything including the empty string.
+pub fn deb_version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn split_epoch(v: &str) -> (u64, &str) {
+        match v.split_once(':') {
+            Some((e, rest)) => (e.parse().unwrap_or(0), rest),
+            None => (0, v),
+        }
+    }
+    fn split_rev(v: &str) -> (&str, &str) {
+        match v.rfind('-') {
+            Some(i) => (&v[..i], &v[i + 1..]),
+            None => (v, ""),
+        }
+    }
+    fn verrevcmp(a: &str, b: &str) -> Ordering {
+        // order values: '~' = 0 sorts before everything, end-of-string = 1,
+        // all other bytes keep their value (all > 1)
+        fn order(c: Option<u8>) -> u8 {
+            match c {
+                None => 1,
+                Some(b'~') => 0,
+                Some(x) => x,
+            }
+        }
+        let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+        loop {
+            let mut i = 0;
+            let mut j = 0;
+            loop {
+                let ca = order(a.get(i).copied());
+                let cb = order(b.get(j).copied());
+                if ca.is_ascii_digit() && cb.is_ascii_digit() {
+                    break;
+                }
+                if ca != cb {
+                    return ca.cmp(&cb);
+                }
+                if i >= a.len() && j >= b.len() {
+                    return Ordering::Equal;
+                }
+                i += 1;
+                j += 1;
+            }
+            // digit run: compare numerically after stripping leading zeros
+            let sa = i;
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sb = j;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na = a[sa..i].iter().skip_while(|&&c| c == b'0').count();
+            let nb = b[sb..j].iter().skip_while(|&&c| c == b'0').count();
+            if na != nb {
+                return na.cmp(&nb);
+            }
+            for k in 0..na {
+                let da = a[sa + k + (i - sa - na)];
+                let db = b[sb + k + (j - sb - nb)];
+                if da != db {
+                    return da.cmp(&db);
+                }
+            }
+            a = &a[i..];
+            b = &b[j..];
+        }
+    }
+    let (ea, ra) = split_epoch(a);
+    let (eb, rb) = split_epoch(b);
+    if ea != eb {
+        return ea.cmp(&eb);
+    }
+    let (ua, da) = split_rev(ra);
+    let (ub, db) = split_rev(rb);
+    verrevcmp(ua, ub).then_with(|| verrevcmp(da, db))
+}
+
+/// Does `version` satisfy a `(op ver)` constraint?
+pub fn satisfies_constraint(version: &str, constraint: &(String, String)) -> bool {
+    let ord = deb_version_cmp(version, &constraint.1);
+    match constraint.0.as_str() {
+        "<<" => ord == std::cmp::Ordering::Less,
+        "<=" => ord != std::cmp::Ordering::Greater,
+        "=" | "==" => ord == std::cmp::Ordering::Equal,
+        ">=" => ord != std::cmp::Ordering::Less,
+        ">>" => ord == std::cmp::Ordering::Greater,
+        _ => true, // unknown op: don't filter
+    }
+}
+
+/// Best candidate for a dependency group under `arch`: first `|`
+/// alternative that is arch-applicable and has an index entry wins;
+/// within it, the highest version satisfying the constraint.
 pub fn resolve_dep(group: &str, index: &BTreeMap<String, Vec<Package>>) -> Option<String> {
-    for alt in group.split('|') {
-        let name = alt
-            .trim()
-            .split(|c: char| c.is_whitespace() || c == '(' || c == '[')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        if !name.is_empty() && index.contains_key(&name) {
-            return Some(name);
+    resolve_dep_arch(group, index, "any")
+}
+
+/// Arch-aware variant of [`resolve_dep`].
+pub fn resolve_dep_arch(
+    group: &str,
+    index: &BTreeMap<String, Vec<Package>>,
+    arch: &str,
+) -> Option<String> {
+    for alt in split_alternatives(group) {
+        // arch "any"/"" means unknown target — don't filter qualifiers
+        if let Some(spec) = &alt.arch {
+            if arch != "any" && !arch.is_empty() && !arch_matches(spec, arch) {
+                continue;
+            }
+        }
+        let Some(cands) = index.get(&alt.name) else {
+            continue;
+        };
+        let ok: Vec<&Package> = match &alt.constraint {
+            Some(c) => cands
+                .iter()
+                .filter(|p| satisfies_constraint(&p.version, c))
+                .collect(),
+            None => cands.iter().collect(),
+        };
+        if let Some(best) = ok
+            .iter()
+            .max_by(|a, b| deb_version_cmp(&a.version, &b.version))
+        {
+            return Some(best.name.clone());
         }
     }
     None
 }
 
 /// Dependency closure over Depends + Pre-Depends starting from `roots`.
-/// Returns ordered package list (roots first, then deps breadth-first).
+/// Packages are emitted dependencies-first (post-order DFS) so
+/// pre-depends unpack before their dependents, matching dpkg ordering.
 pub fn dependency_closure(
     roots: &[String],
     index: &BTreeMap<String, Vec<Package>>,
 ) -> Result<Vec<Package>, DebError> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    dependency_closure_arch(roots, index, "any")
+}
+
+/// Arch-aware closure; `arch` filters `[ ... ]` dependency qualifiers.
+pub fn dependency_closure_arch(
+    roots: &[String],
+    index: &BTreeMap<String, Vec<Package>>,
+    arch: &str,
+) -> Result<Vec<Package>, DebError> {
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
+    let mut visiting: BTreeSet<String> = BTreeSet::new();
     let mut order: Vec<String> = Vec::new();
-    let mut queue: VecDeque<String> = VecDeque::new();
-    for r in roots {
-        queue.push_back(r.clone());
-    }
-    while let Some(name) = queue.pop_front() {
-        if !seen.insert(name.clone()) {
-            continue;
+
+    fn visit(
+        name: &str,
+        index: &BTreeMap<String, Vec<Package>>,
+        arch: &str,
+        emitted: &mut BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+        order: &mut Vec<String>,
+    ) -> Result<(), DebError> {
+        if emitted.contains(name) || !visiting.insert(name.to_string()) {
+            return Ok(());
         }
-        let Some(cands) = index.get(&name) else {
-            return Err(DebError::Missing(name));
-        };
-        // prefer the highest version (Packages index is sorted; take last)
-        let pkg = cands.last().unwrap().clone();
-        order.push(name.clone());
-        for dep in pkg.depends.iter().chain(pkg.pre_depends.iter()) {
-            // skip arch restrictions "[amd64]" handled loosely: keep all
-            if let Some(d) = resolve_dep(dep, index) {
-                if !seen.contains(&d) {
-                    queue.push_back(d);
-                }
+        let cands = index
+            .get(name)
+            .ok_or_else(|| DebError::Missing(name.to_string()))?;
+        let pkg = cands
+            .iter()
+            .max_by(|a, b| deb_version_cmp(&a.version, &b.version))
+            .unwrap()
+            .clone();
+        // pre-depends must be present before this package unpacks
+        for dep in pkg.pre_depends.iter().chain(pkg.depends.iter()) {
+            if let Some(d) = resolve_dep_arch(dep, index, arch) {
+                visit(&d, index, arch, emitted, visiting, order)?;
             }
         }
+        visiting.remove(name);
+        if emitted.insert(name.to_string()) {
+            order.push(name.to_string());
+        }
+        Ok(())
+    }
+
+    for r in roots {
+        visit(r, index, arch, &mut emitted, &mut visiting, &mut order)?;
     }
     Ok(order
         .iter()
-        .filter_map(|n| index.get(n).and_then(|v| v.last().cloned()))
+        .filter_map(|n| {
+            index.get(n).and_then(|v| {
+                v.iter()
+                    .max_by(|a, b| deb_version_cmp(&a.version, &b.version))
+                    .cloned()
+            })
+        })
         .collect())
 }
 
@@ -217,57 +438,57 @@ pub fn extract_deb(deb: &Path, root: &Path) -> Result<(), DebError> {
             return Ok(());
         }
     }
-    // ar + tar fallback: extract data.tar.* member to stdout piped to tar
-    let ar = Command::new("ar")
-        .args(["p"])
-        .arg(deb)
-        .arg("data.tar.xz")
-        .output()
-        .or_else(|_| {
-            Command::new("ar")
-                .args(["p"])
-                .arg(deb)
-                .arg("data.tar.gz")
-                .output()
-        })
-        .or_else(|_| {
-            Command::new("ar")
-                .args(["p"])
-                .arg(deb)
-                .arg("data.tar.zst")
-                .output()
-        })
-        .map_err(|e| DebError::Extract(format!("ar: {e}")))?;
-    if !ar.status.success() {
-        return Err(DebError::Extract("ar extract failed".into()));
+    // ar + tar fallback: extract the first available data.tar.* member.
+    // `ar p` exits nonzero when the member is absent, so try each in turn.
+    let mut payload: Option<Vec<u8>> = None;
+    for member in [
+        "data.tar.xz",
+        "data.tar.zst",
+        "data.tar.gz",
+        "data.tar.bz2",
+        "data.tar",
+    ] {
+        match Command::new("ar").args(["p"]).arg(deb).arg(member).output() {
+            Ok(o) if o.status.success() => {
+                payload = Some(o.stdout);
+                break;
+            }
+            _ => continue,
+        }
     }
-    let tmp = root.join(".data.tar");
-    fs::write(&tmp, &ar.stdout)?;
-    // pick decompressor by magic
-    let magic = &ar.stdout[..ar.stdout.len().min(4)];
-    let mut cmd = if magic.starts_with(b"\xfd7zXZ") {
-        let mut c = Command::new("xz");
-        c.args(["-dc"]);
-        c
-    } else if magic.starts_with(b"\x28\xb5\x2f\xfd") {
-        let mut c = Command::new("zstd");
-        c.args(["-dc"]);
-        c
+    let payload = payload.ok_or_else(|| DebError::Extract("ar extract failed".into()))?;
+    // pick decompressor by magic bytes
+    let (decomp, arg): (&str, &str) = if payload.starts_with(b"\xfd7zXZ\x00") {
+        ("xz", "-dc")
+    } else if payload.starts_with(b"\x28\xb5\x2f\xfd") {
+        ("zstd", "-dc")
+    } else if payload.starts_with(b"\x1f\x8b") {
+        ("gzip", "-dc")
+    } else if payload.starts_with(b"BZh") {
+        ("bzip2", "-dc")
     } else {
-        let mut c = Command::new("gzip");
-        c.args(["-dc"]);
-        c
+        ("cat", "")
     };
-    let out = cmd
-        .arg(&tmp)
-        .output()
-        .map_err(|e| DebError::Extract(e.to_string()))?;
+    let tmp = root.join(".data.tar");
+    fs::write(&tmp, &payload)?;
+    let tar_bytes = if arg.is_empty() {
+        // uncompressed tar — nothing to decompress
+        payload
+    } else {
+        let out = Command::new(decomp)
+            .arg(arg)
+            .arg(&tmp)
+            .output()
+            .map_err(|e| DebError::Extract(format!("{decomp}: {e}")))?;
+        if !out.status.success() {
+            let _ = fs::remove_file(&tmp);
+            return Err(DebError::Extract("decompress failed".into()));
+        }
+        out.stdout
+    };
     let _ = fs::remove_file(&tmp);
-    if !out.status.success() {
-        return Err(DebError::Extract("decompress failed".into()));
-    }
     let tar_tmp = root.join(".data.tar.out");
-    fs::write(&tar_tmp, &out.stdout)?;
+    fs::write(&tar_tmp, &tar_bytes)?;
     let st = Command::new("tar")
         .args(["-xf"])
         .arg(&tar_tmp)
@@ -302,6 +523,15 @@ pub fn plan(roots: &[String], pkgs: &[Package]) -> Result<Vec<Package>, DebError
     dependency_closure(roots, &index_by_name(pkgs))
 }
 
+/// Arch-aware variant of [`plan`].
+pub fn plan_for_arch(
+    roots: &[String],
+    pkgs: &[Package],
+    arch: &str,
+) -> Result<Vec<Package>, DebError> {
+    dependency_closure_arch(roots, &index_by_name(pkgs), arch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,7 +551,55 @@ mod tests {
         let pkgs = parse_packages(SAMPLE);
         let plan = plan(&["base-files".into()], &pkgs).unwrap();
         let names: Vec<&str> = plan.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, vec!["base-files", "libc6", "libgcc-s1"]);
+        // dependencies-first: libgcc-s1 (pre-dep of libc6) unpacks first
+        assert_eq!(names, vec!["libgcc-s1", "libc6", "base-files"]);
+    }
+
+    #[test]
+    fn continuation_lines_join_fields() {
+        // Arrange — Depends wrapped across lines must merge into one field
+        let text = "Package: foo\nVersion: 1.0\nDepends: liba (>= 1.0),\n libb,\n libcc1\n\n";
+        let pkgs = parse_packages(text);
+        assert_eq!(pkgs.len(), 1);
+        assert_eq!(pkgs[0].name, "foo");
+        assert_eq!(pkgs[0].depends, vec!["liba (>= 1.0)", "libb", "libcc1"]);
+    }
+
+    #[test]
+    fn version_constraint_selects_candidate() {
+        // Arrange — two versions; constraint admits only the newer
+        let text = "Package: libx\nVersion: 1.0\nFilename: a.deb\n\nPackage: libx\nVersion: 2.0\nFilename: b.deb\n\n";
+        let idx = index_by_name(&parse_packages(text));
+        // Act & Assert
+        assert_eq!(resolve_dep("libx (>= 1.5)", &idx).as_deref(), Some("libx"));
+        let plan = dependency_closure(&["libx".into()], &idx).unwrap();
+        assert_eq!(plan[0].version, "2.0");
+    }
+
+    #[test]
+    fn arch_qualifier_filters() {
+        // Arrange — dep only applies on arm64
+        let text = "Package: foo\nVersion: 1\nFilename: f.deb\nDepends: bar [arm64] | baz\n\nPackage: bar\nVersion: 1\nFilename: b.deb\n\nPackage: baz\nVersion: 1\nFilename: z.deb\n\n";
+        let idx = index_by_name(&parse_packages(text));
+        // Act & Assert — amd64 skips bar, falls to baz
+        assert_eq!(
+            resolve_dep_arch("bar [arm64] | baz", &idx, "amd64").as_deref(),
+            Some("baz")
+        );
+        assert_eq!(
+            resolve_dep_arch("bar [arm64] | baz", &idx, "arm64").as_deref(),
+            Some("bar")
+        );
+    }
+
+    #[test]
+    fn deb_version_ordering() {
+        use std::cmp::Ordering::*;
+        assert_eq!(deb_version_cmp("1.0", "1.0"), Equal);
+        assert_eq!(deb_version_cmp("1.10", "1.9"), Greater);
+        assert_eq!(deb_version_cmp("1:1.0", "2.0"), Greater); // epoch wins
+        assert_eq!(deb_version_cmp("1.0~rc1", "1.0"), Less); // tilde pre-release
+        assert_eq!(deb_version_cmp("1.0-1", "1.0-2"), Less); // revision
     }
 
     #[test]

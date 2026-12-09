@@ -4,7 +4,9 @@
 //! dependency closure of requested packages, downloads .debs, extracts
 //! them into --target, and writes apt sources.
 
-use sigmaos_debootstrap::{download_deb, extract_deb, parse_packages, plan, write_apt_config};
+use sigmaos_debootstrap::{
+    download_deb, extract_deb, parse_packages, plan_for_arch, write_apt_config,
+};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -108,7 +110,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     eprintln!("debootstrap: {} packages in index", pkgs.len());
-    let ordered = match plan(&roots, &pkgs) {
+    let ordered = match plan_for_arch(&roots, &pkgs, &arch) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("debootstrap: resolve failed: {e}");

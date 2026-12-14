@@ -10,9 +10,9 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Description:** Base system builder: Packages index resolution, .deb download/extract, apt sources
 - **Implementation:** Rust crate — 2 source file(s), ~810 LOC
 - **Language:** rust · **Maturity:** Implemented
-- **Tests:** no `tests/` dir · **CI workflows:** 1
-- **Last commit:** debootstrap: fix verrevcmp to canonical dpkg algorithm (2026-12-09)
-- **Working tree:** 1 uncommitted change(s)
+- **Tests:** no `tests/` dir · **CI workflows:** 2
+- **Last commit:** chore: add standard SigmaOS files to SigmaOS-debootstrap (2026-12-11)
+- **Working tree:** clean
 
 ## Connection status
 

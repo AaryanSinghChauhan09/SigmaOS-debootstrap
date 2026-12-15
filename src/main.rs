@@ -11,9 +11,16 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+const USAGE: &str = "usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] PACKAGE...\n       sigmaos-debootstrap --fetch-index URL --cache DIR   (pre-fetch Packages)";
+
 fn usage() -> ! {
-    eprintln!("usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] PACKAGE...\n       sigmaos-debootstrap --fetch-index URL --cache DIR   (pre-fetch Packages)");
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
@@ -34,7 +41,7 @@ fn main() -> ExitCode {
             "--component" | "-c" => component = args.next().unwrap_or_else(|| usage()),
             "--arch" | "-a" => arch = args.next().unwrap_or_else(|| usage()),
             "--resolve-only" => {}
-            "-h" | "--help" => usage(),
+            "-h" | "--help" => help(),
             _ if a.starts_with('-') => {
                 eprintln!("debootstrap: unknown option {a}");
                 usage();

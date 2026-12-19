@@ -1,17 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![forbid(unsafe_code)]
+#![deny(clippy::all)]
 //! sigmaos-debootstrap — build a base system rootfs.
 //!
-//! Fetches the Debian Packages index for a suite/component, resolves the
-//! dependency closure of requested packages, downloads .debs, extracts
-//! them into --target, and writes apt sources.
+//! Fetches (or reads offline via `--index`) a Packages index for a
+//! suite/component, resolves the dependency closure of requested packages,
+//! downloads .debs, extracts them into `--target`, and writes apt sources.
 
 use sigmaos_debootstrap::{
     download_deb, extract_deb, parse_packages, plan_for_arch, write_apt_config,
 };
 use std::env;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] PACKAGE...\n       sigmaos-debootstrap --fetch-index URL --cache DIR   (pre-fetch Packages)";
+const USAGE: &str = "\
+usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] [--arch amd64] [--resolve-only] [--index FILE] PACKAGE...\n\
+       sigmaos-debootstrap --resolve-only --index FILE [--arch amd64] PACKAGE...";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -23,12 +29,23 @@ fn help() -> ! {
     std::process::exit(0);
 }
 
+fn mirror_base(mirror: &str) -> String {
+    let trimmed = mirror.trim_end_matches('/');
+    if trimmed.contains("deb.debian.org") && !trimmed.ends_with("/debian") {
+        format!("{trimmed}/debian")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn main() -> ExitCode {
     let mut suite = String::from("trixie");
     let mut target: Option<PathBuf> = None;
     let mut mirror = String::from("https://deb.debian.org/debian");
     let mut component = String::from("main");
     let mut arch = String::from("amd64");
+    let mut index_file: Option<PathBuf> = None;
+    let mut resolve_only = false;
     let mut roots: Vec<String> = Vec::new();
     let mut args = env::args().skip(1).peekable();
     while let Some(a) = args.next() {
@@ -40,7 +57,10 @@ fn main() -> ExitCode {
             "--mirror" | "-m" => mirror = args.next().unwrap_or_else(|| usage()),
             "--component" | "-c" => component = args.next().unwrap_or_else(|| usage()),
             "--arch" | "-a" => arch = args.next().unwrap_or_else(|| usage()),
-            "--resolve-only" => {}
+            "--index" | "-i" => {
+                index_file = Some(PathBuf::from(args.next().unwrap_or_else(|| usage())))
+            }
+            "--resolve-only" => resolve_only = true,
             "-h" | "--help" => help(),
             _ if a.starts_with('-') => {
                 eprintln!("debootstrap: unknown option {a}");
@@ -52,65 +72,58 @@ fn main() -> ExitCode {
     if roots.is_empty() {
         usage();
     }
-    let target = match target {
-        Some(t) => t,
-        None => usage(),
-    };
-    // fetch Packages index (cached under target/.debootstrap-cache)
-    let cache = target.join(".debootstrap-cache");
-    std::fs::create_dir_all(&cache).ok();
-    let index_url = format!(
-        "{}/{}/dists/{}/{}/binary-{}/Packages.xz",
-        mirror.trim_end_matches('/'),
-        if mirror.contains("deb.debian.org") {
-            "debian"
-        } else {
-            ""
-        },
-        suite,
-        component,
-        arch
-    );
-    // Packages.xz needs decompression — fetch .gz variant fallback chain
-    let urls = [
-        format!(
-            "{}/{}/dists/{}/{}/binary-{}/Packages.gz",
-            mirror.trim_end_matches('/'),
-            if mirror.contains("deb.debian.org") {
-                "debian"
-            } else {
-                ""
-            },
-            suite,
-            component,
-            arch
-        ),
-        index_url.clone(),
-    ];
-    let mut pkgs_text = String::new();
-    let mut got = false;
-    for u in &urls {
-        let dest = cache.join(format!(
-            "Packages.{}",
-            if u.ends_with("gz") { "gz" } else { "xz" }
-        ));
-        if download_deb(u, &dest).is_ok() {
-            let data = std::fs::read(&dest).unwrap_or_default();
-            pkgs_text = if u.ends_with("gz") {
-                gunzip(&data)
-            } else {
-                xzdec(&data)
-            };
-            if !pkgs_text.is_empty() {
-                got = true;
-                break;
+    if !resolve_only && target.is_none() {
+        usage();
+    }
+
+    let pkgs_text = if let Some(ref idx_path) = index_file {
+        match std::fs::read_to_string(idx_path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("debootstrap: cannot read index {}: {e}", idx_path.display());
+                return ExitCode::FAILURE;
             }
         }
-    }
-    if !got {
-        eprintln!("debootstrap: could not fetch Packages index from {mirror}");
-        return ExitCode::FAILURE;
-    }
+    } else {
+        let Some(ref tgt) = target else {
+            eprintln!("debootstrap: --target or --index is required");
+            return ExitCode::from(2);
+        };
+        let cache = tgt.join(".debootstrap-cache");
+        if let Err(e) = std::fs::create_dir_all(&cache) {
+            eprintln!("debootstrap: cannot create cache dir: {e}");
+            return ExitCode::FAILURE;
+        }
+        let base = mirror_base(&mirror);
+        let urls = [
+            format!("{base}/dists/{suite}/{component}/binary-{arch}/Packages.gz"),
+            format!("{base}/dists/{suite}/{component}/binary-{arch}/Packages.xz"),
+        ];
+        let mut text = String::new();
+        let mut got = false;
+        for u in &urls {
+            let ext = if u.ends_with("gz") { "gz" } else { "xz" };
+            let dest = cache.join(format!("Packages.{ext}"));
+            if download_deb(u, &dest).is_ok() {
+                let data = std::fs::read(&dest).unwrap_or_default();
+                text = if ext == "gz" {
+                    decompress_stdin("gzip", &data)
+                } else {
+                    decompress_stdin("xz", &data)
+                };
+                if !text.is_empty() {
+                    got = true;
+                    break;
+                }
+            }
+        }
+        if !got {
+            eprintln!("debootstrap: could not fetch Packages index from {mirror}");
+            return ExitCode::FAILURE;
+        }
+        text
+    };
+
     let pkgs = parse_packages(&pkgs_text);
     if pkgs.is_empty() {
         eprintln!("debootstrap: empty Packages index");
@@ -125,60 +138,63 @@ fn main() -> ExitCode {
         }
     };
     eprintln!("debootstrap: {} packages to install", ordered.len());
-    std::fs::create_dir_all(&target).ok();
+
+    if resolve_only {
+        for p in &ordered {
+            println!("{} {} {}", p.name, p.version, p.filename);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let Some(target) = target else {
+        usage();
+    };
+    let cache = target.join(".debootstrap-cache");
+    if let Err(e) = std::fs::create_dir_all(&cache) {
+        eprintln!("debootstrap: cannot create target/cache dir: {e}");
+        return ExitCode::FAILURE;
+    }
+    let base = mirror_base(&mirror);
     for (i, p) in ordered.iter().enumerate() {
         eprintln!("[{}/{}] {} {}", i + 1, ordered.len(), p.name, p.version);
-        let deb_url = format!("{}/{}", mirror.trim_end_matches('/'), p.filename);
+        let deb_url = format!("{base}/{}", p.filename.trim_start_matches('/'));
         let deb_path = cache.join(format!("{}.deb", p.name));
-        if download_deb(&deb_url, &deb_path).is_err() {
-            eprintln!("debootstrap: download failed for {}", p.name);
-            continue;
+        if let Err(e) = download_deb(&deb_url, &deb_path) {
+            eprintln!("debootstrap: download failed for {}: {e}", p.name);
+            return ExitCode::FAILURE;
         }
         if let Err(e) = extract_deb(&deb_path, &target) {
             eprintln!("debootstrap: extract {} failed: {e}", p.name);
+            return ExitCode::FAILURE;
         }
     }
-    if let Err(e) = write_apt_config(&target, &suite, &mirror) {
-        eprintln!("debootstrap: apt config: {e}");
+    if let Err(e) = write_apt_config(&target, &suite, &base) {
+        eprintln!("debootstrap: apt config failed: {e}");
+        return ExitCode::FAILURE;
     }
     eprintln!("debootstrap: done -> {}", target.display());
     ExitCode::SUCCESS
 }
 
-fn gunzip(data: &[u8]) -> String {
-    use std::io::Read;
-    let mut out = Vec::new();
-    if let Ok(mut d) = flate2_decode(data) {
-        d.read_to_end(&mut out).ok();
+/// Decompress bytes via stdin pipe to avoid predictable temp files in /tmp.
+fn decompress_stdin(tool: &str, data: &[u8]) -> String {
+    let Ok(mut child) = Command::new(tool)
+        .arg("-dc")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return String::new();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(data).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return String::new();
+        }
     }
-    String::from_utf8_lossy(&out).to_string()
-}
-
-fn flate2_decode(data: &[u8]) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-    // minimal gzip decoder via system gzip -dc on a temp file is simplest;
-    // use std::process to avoid a dependency
-    let tmp = std::env::temp_dir().join(format!("sigmaos-dcb-{}", std::process::id()));
-    std::fs::write(&tmp, data)?;
-    let out = std::process::Command::new("gzip")
-        .args(["-dc"])
-        .arg(&tmp)
-        .output()?;
-    let _ = std::fs::remove_file(&tmp);
-    if !out.status.success() {
-        return Err(std::io::Error::other("gzip -dc failed"));
-    }
-    Ok(Box::new(std::io::Cursor::new(out.stdout)))
-}
-
-fn xzdec(data: &[u8]) -> String {
-    let tmp = std::env::temp_dir().join(format!("sigmaos-dcb-{}", std::process::id()));
-    let _ = std::fs::write(&tmp, data);
-    let out = std::process::Command::new("xz")
-        .args(["-dc"])
-        .arg(&tmp)
-        .output();
-    let _ = std::fs::remove_file(&tmp);
-    match out {
+    match child.wait_with_output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => String::new(),
     }

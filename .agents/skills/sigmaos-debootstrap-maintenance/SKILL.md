@@ -1,6 +1,6 @@
 ---
 name: sigmaos-debootstrap-maintenance
-description: Maintain SigmaOS-debootstrap (system): Base system builder: Packages index resolution, .deb download/extract, apt sources
+description: "Maintain SigmaOS-debootstrap (system): Base system builder: Packages index resolution, .deb download/extract, apt sources"
 ---
 
 # SigmaOS-debootstrap Maintenance & Parity Skill

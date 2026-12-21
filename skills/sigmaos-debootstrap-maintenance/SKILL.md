@@ -19,18 +19,18 @@ Use this skill whenever modifying `SigmaOS-debootstrap` code, tests, manifests, 
 | **Category** | Utilities |
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
-| **Tier** | Not recorded |
+| **Tier** | Tier 3 |
 | **Provides** | "sigmaos-debootstrap" |
 | **Depends on** | None declared |
 
 ## 2. Current Status
 
-- **Working State:** Not recorded
-- **Maturity:** Not recorded
-- **Test Evidence:** Not recorded
-- **Next Milestone:** Not recorded
-- **CI Workflows:** Not recorded
-- **Git State:** Not recorded
+- **Working State:** Implemented — see STATUS.md
+- **Maturity:** Implemented
+- **Test Evidence:** cargo test
+- **Next Milestone:** debootstrap stages + qemu-user foreign arch
+- **CI Workflows:** component-ci.yml
+- **Git State:** `main` @ cc0d030; uncommitted changes present
 
 ## 3. Rules & Guidelines
 

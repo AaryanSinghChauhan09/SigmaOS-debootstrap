@@ -63,6 +63,26 @@ Architectural and reliability patterns inspired by mature open-source components
 2. Enforce cryptographic signature + SHA-256/BLAKE3 manifest verification across all build and install pipelines.
 3. Wire reproducible chroot/container builds and QEMU boot/install smoke tests into CI.
 
+### 4.3 Debian-Track Readiness (Debian/Mint-style stability)
+
+`sigmaos-debootstrap` is the SigmaOS analogue of Debian `debootstrap`:
+
+1. **Signed publish** — `.deb` packages built by `scripts/build-deb.sh` must be ingested into the `trixie-sigmaos` reprepro suite via `SigmaOS-pkgs-deb/scripts/publish-deb.sh`, signed with a maintainer-held GPG signing key (`SIGMAOS_DEB_SIGN_KEY` from CI secrets, never committed).
+2. **Repo hosting** — the suite served over HTTPS and referenced via `SIGMAOS_DEB_REPO_URL` when building the Debian live image.
+3. **Installed-system verification** — `apt install sigmaos-debootstrap` on a clean trixie system; `piuparts` install/upgrade and `autopkgtest` smoke green in CI.
+4. **Parity upkeep** — differential tests vs Debian `debootstrap` current as point releases land; bump `COMPONENT.toml` `next_milestone` when a gate flips.
+
+### 4.4 Maintenance & R&D (Debian-like stability)
+
+- Track Debian `debootstrap` stable releases and backport safe bootstrap
+  semantics compatible with SigmaOS identity.
+- Maintain a compatibility matrix: every debootstrap stage vs. Debian
+  reference behavior, with exit-code fidelity notes.
+- Regression watch: run bootstrap tests on every Debian point release in CI;
+  record results in `wiki/Regression-matrix.md`.
+- Research: reproducible rootfs extraction (deterministic timestamps,
+  content-addressed package sets) for bit-identical target systems.
+
 <!-- sigmaos-whats-next:begin -->
 
 ## What's next

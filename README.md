@@ -68,7 +68,7 @@ Part of the SigmaOS multi-repository component ecosystem.
 
 ## See Also
 
-- [SigmaOS-mmdebstrap](https://github.com/AaryanSinghChauhan09/SigmaOS-mmdebstrap) — apt-driven rootfs bootstrap (newer path) — Builds a Debian-compatible root filesystem by acquiring and installing a selected base package set
+- [SigmaOS-mmdebstrap](https://github.com/AaryanSinghChauhan09/SigmaOS-mmdebstrap) — Builds a Debian-compatible root filesystem by acquiring and installing a selected base package set
 - [SigmaOS-apt](https://github.com/AaryanSinghChauhan09/SigmaOS-apt) — apt wrapper
 - [SigmaOS-dpkg](https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg) — dpkg database tools
 - [SigmaOS-ISO](https://github.com/AaryanSinghChauhan09/SigmaOS-ISO) — Debian live image + installer

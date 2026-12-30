@@ -74,7 +74,7 @@ Maintainer: SigmaOS Contributors <sigmaos@users.noreply.github.com>
 Section: utils
 Priority: optional
 Depends: libc6
-Description: sigmaos-debootstrap
+Description: Base system builder for Debian-compatible rootfs
  sigmaos-debootstrap — base system construction.
 CTL
 

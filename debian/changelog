@@ -1,3 +1,12 @@
+sigmaos-debootstrap (0.1.0-2) UNRELEASED; urgency=medium
+
+  * Declare runtime tool dependencies: the tool fetches Packages indices
+    via curl/wget, extracts .deb members with ar/tar, and decompresses
+    payloads with xz/zstd. dpkg/tar/gzip are Essential/required and are
+    not listed (lintian depends-on-essential-package-without-using-version).
+
+ -- SigmaOS Contributors <sigmaos@users.noreply.github.com>  Wed, 30 Dec 2026 00:00:00 +0000
+
 sigmaos-debootstrap (0.1.0-1) UNRELEASED; urgency=medium
 
   * Initial Debian packaging for the SigmaOS SigmaOS-debootstrap component.

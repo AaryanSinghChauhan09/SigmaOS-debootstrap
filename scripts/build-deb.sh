@@ -73,7 +73,7 @@ Architecture: ${ARCH}
 Maintainer: SigmaOS Contributors <sigmaos@users.noreply.github.com>
 Section: utils
 Priority: optional
-Depends: libc6
+Depends: libc6, binutils, curl | wget, xz-utils, zstd
 Description: Base system builder for Debian-compatible rootfs
  sigmaos-debootstrap — base system construction.
 CTL

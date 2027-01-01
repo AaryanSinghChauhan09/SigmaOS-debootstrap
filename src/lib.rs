@@ -532,6 +532,102 @@ pub fn write_apt_config(root: &Path, suite: &str, mirror: &str) -> Result<(), De
     Ok(())
 }
 
+/// Supported foreign architectures and their qemu binary names.
+///
+/// Returns the qemu-user-static binary name for `target_arch` when
+/// building on an `amd64` host.  Returns `None` for native builds or
+/// unsupported pairs.
+pub fn qemu_binary_for_arch(host_arch: &str, target_arch: &str) -> Option<&'static str> {
+    if host_arch == target_arch {
+        return None;
+    }
+    match (host_arch, target_arch) {
+        ("amd64", "arm64") | ("x86_64", "arm64") => Some("qemu-aarch64-static"),
+        ("amd64", "armhf") | ("x86_64", "armhf") => Some("qemu-arm-static"),
+        ("amd64", "armel") | ("x86_64", "armel") => Some("qemu-arm-static"),
+        ("amd64", "riscv64") | ("x86_64", "riscv64") => Some("qemu-riscv64-static"),
+        ("amd64", "ppc64el") | ("x86_64", "ppc64el") => Some("qemu-ppc64le-static"),
+        ("amd64", "s390x") | ("x86_64", "s390x") => Some("qemu-s390x-static"),
+        ("amd64", "mipsel") | ("x86_64", "mipsel") => Some("qemu-mipsel-static"),
+        ("amd64", "mips64el") | ("x86_64", "mips64el") => Some("qemu-mips64el-static"),
+        _ => None,
+    }
+}
+
+/// Copy qemu-user-static binary into `root` for foreign-arch chroot support.
+///
+/// This copies `/usr/bin/<qemu_binary>` (from the host's
+/// `qemu-user-static` package) into `<root>/usr/bin/` so that
+/// `binfmt_misc` can find it when executing foreign binaries inside the
+/// chroot.  On Debian/Ubuntu the binary is at `/usr/bin/qemu-<arch>-static`;
+/// on Arch it is `/usr/bin/qemu-<arch>-static` from `qemu-user-static`.
+///
+/// Returns `Ok(false)` when no qemu binary is needed (native arch).
+/// Returns `Ok(true)` when the binary was copied successfully.
+/// Returns `Err` when `host_arch != target_arch` but the qemu binary is absent.
+pub fn setup_qemu(root: &Path, host_arch: &str, target_arch: &str) -> Result<bool, DebError> {
+    let qemu_bin = match qemu_binary_for_arch(host_arch, target_arch) {
+        None => return Ok(false),
+        Some(b) => b,
+    };
+    // Try common host paths for qemu-user-static binaries.
+    let host_paths: &[&str] = &["/usr/bin", "/usr/lib/qemu", "/usr/local/bin"];
+    let mut src: Option<std::path::PathBuf> = None;
+    for dir in host_paths {
+        let p = std::path::Path::new(dir).join(qemu_bin);
+        if p.is_file() {
+            src = Some(p);
+            break;
+        }
+    }
+    let src = src.ok_or_else(|| {
+        DebError::Extract(format!(
+            "qemu-user-static binary '{qemu_bin}' not found on host — \
+             install qemu-user-static (apt-get install qemu-user-static)"
+        ))
+    })?;
+    let dest_dir = root.join("usr/bin");
+    fs::create_dir_all(&dest_dir)?;
+    let dest = dest_dir.join(qemu_bin);
+    fs::copy(&src, &dest)
+        .map_err(|e| DebError::Extract(format!("cannot copy {}: {e}", src.display())))?;
+    // Make the binary executable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o755);
+        fs::set_permissions(&dest, perms)?;
+    }
+    Ok(true)
+}
+
+/// Return the host architecture string (dpkg-style).
+///
+/// Reads `/etc/debian_version` or falls back to `uname -m` mapping.
+pub fn host_arch() -> String {
+    // Try dpkg --print-architecture first (most reliable on Debian hosts).
+    if let Ok(out) = Command::new("dpkg").arg("--print-architecture").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    // Fall back to uname -m → dpkg arch name mapping.
+    if let Ok(out) = Command::new("uname").arg("-m").output() {
+        let machine = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return match machine.as_str() {
+            "x86_64" => "amd64".into(),
+            "aarch64" => "arm64".into(),
+            "armv7l" | "armv6l" => "armhf".into(),
+            "riscv64" => "riscv64".into(),
+            other => other.to_string(),
+        };
+    }
+    "amd64".into()
+}
+
 /// High-level: resolve roots -> ordered package list.
 pub fn plan(roots: &[String], pkgs: &[Package]) -> Result<Vec<Package>, DebError> {
     dependency_closure(roots, &index_by_name(pkgs))
@@ -628,5 +724,88 @@ mod tests {
             Some("libc6")
         );
         assert_eq!(resolve_dep("nonexistent", &idx), None);
+    }
+
+    // --- Foreign-arch / qemu-user-static tests ---------------------------
+
+    #[test]
+    fn qemu_binary_native_is_none() {
+        // Arrange + Act + Assert — same host and target arch: no qemu needed.
+        assert_eq!(qemu_binary_for_arch("amd64", "amd64"), None);
+        assert_eq!(qemu_binary_for_arch("arm64", "arm64"), None);
+    }
+
+    #[test]
+    fn qemu_binary_foreign_arch_mapping() {
+        // Arrange + Act + Assert
+        assert_eq!(
+            qemu_binary_for_arch("amd64", "arm64"),
+            Some("qemu-aarch64-static")
+        );
+        assert_eq!(
+            qemu_binary_for_arch("amd64", "armhf"),
+            Some("qemu-arm-static")
+        );
+        assert_eq!(
+            qemu_binary_for_arch("amd64", "riscv64"),
+            Some("qemu-riscv64-static")
+        );
+        assert_eq!(
+            qemu_binary_for_arch("amd64", "ppc64el"),
+            Some("qemu-ppc64le-static")
+        );
+        assert_eq!(
+            qemu_binary_for_arch("x86_64", "arm64"),
+            Some("qemu-aarch64-static")
+        );
+    }
+
+    #[test]
+    fn setup_qemu_native_noop() {
+        // Arrange
+        let dir = std::env::temp_dir().join(format!("dbs-qemu-native-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Act — same arch: should succeed without doing anything
+        let result = setup_qemu(&dir, "amd64", "amd64").unwrap();
+        // Assert
+        assert!(!result); // false = nothing to do
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn setup_qemu_foreign_fails_gracefully_when_binary_absent() {
+        // Arrange — use a fake target root; no qemu binary on the host path
+        let dir = std::env::temp_dir().join(format!("dbs-qemu-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Act — arm64 on amd64, but qemu binary path is absent
+        // (CI runners typically don't have qemu-user-static; this tests the error path)
+        let result = setup_qemu(&dir, "amd64", "arm64");
+        // Assert — either Ok(true) (binary was found and copied) or
+        //          Err(...) (binary not installed) — either is acceptable.
+        match result {
+            Ok(true) => {
+                // qemu-aarch64-static was found and copied — verify it landed
+                let dest = dir.join("usr/bin/qemu-aarch64-static");
+                assert!(dest.is_file(), "expected qemu binary at {}", dest.display());
+            }
+            Err(DebError::Extract(msg)) => {
+                assert!(msg.contains("qemu-aarch64-static"), "unexpected err: {msg}");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_arch_returns_nonempty_string() {
+        // Arrange + Act
+        let arch = host_arch();
+        // Assert — must be a non-empty dpkg-style arch name
+        assert!(!arch.is_empty());
+        assert!(arch
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-'));
     }
 }

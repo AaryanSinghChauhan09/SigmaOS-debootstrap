@@ -8,7 +8,8 @@
 //! downloads .debs, extracts them into `--target`, and writes apt sources.
 
 use sigmaos_debootstrap::{
-    download_deb, extract_deb, parse_packages, plan_for_arch, write_apt_config,
+    download_deb, extract_deb, host_arch, parse_packages, plan_for_arch, setup_qemu,
+    write_apt_config,
 };
 use std::env;
 use std::io::Write;
@@ -16,8 +17,13 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "\
-usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] [--arch amd64] [--resolve-only] [--index FILE] PACKAGE...\n\
-       sigmaos-debootstrap --resolve-only --index FILE [--arch amd64] PACKAGE...";
+usage: sigmaos-debootstrap --suite SUITE --target DIR [--mirror URL] [--component main] [--arch amd64] [--foreign] [--resolve-only] [--index FILE] PACKAGE...\n\
+       sigmaos-debootstrap --resolve-only --index FILE [--arch amd64] PACKAGE...\n\
+\n\
+  --foreign   Enable foreign-arch bootstrap via qemu-user-static.\n\
+              Copies the appropriate qemu-<arch>-static binary into the\n\
+              target rootfs so that chroot + binfmt_misc can execute the\n\
+              foreign binaries inside. Requires qemu-user-static on the host.";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -46,6 +52,7 @@ fn main() -> ExitCode {
     let mut arch = String::from("amd64");
     let mut index_file: Option<PathBuf> = None;
     let mut resolve_only = false;
+    let mut foreign = false;
     let mut roots: Vec<String> = Vec::new();
     let mut args = env::args().skip(1).peekable();
     while let Some(a) = args.next() {
@@ -61,7 +68,12 @@ fn main() -> ExitCode {
                 index_file = Some(PathBuf::from(args.next().unwrap_or_else(|| usage())))
             }
             "--resolve-only" => resolve_only = true,
+            "--foreign" => foreign = true,
             "-h" | "--help" => help(),
+            "-V" | "--version" => {
+                println!("sigmaos-debootstrap 0.2.0");
+                return ExitCode::SUCCESS;
+            }
             _ if a.starts_with('-') => {
                 eprintln!("debootstrap: unknown option {a}");
                 usage();
@@ -171,6 +183,22 @@ fn main() -> ExitCode {
     if let Err(e) = write_apt_config(&target, &suite, &base) {
         eprintln!("debootstrap: apt config failed: {e}");
         return ExitCode::FAILURE;
+    }
+    // Foreign-arch: copy qemu-user-static into the rootfs so that
+    // binfmt_misc can execute target binaries inside the chroot.
+    if foreign {
+        let h = host_arch();
+        match setup_qemu(&target, &h, &arch) {
+            Ok(true) => eprintln!("debootstrap: qemu-user-static installed for {arch} on {h}"),
+            Ok(false) => eprintln!("debootstrap: native arch ({arch}) — no qemu needed"),
+            Err(e) => {
+                eprintln!("debootstrap: foreign-arch qemu setup failed: {e}");
+                eprintln!(
+                    "  hint: install qemu-user-static with 'apt-get install qemu-user-static'"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
     }
     eprintln!("debootstrap: done -> {}", target.display());
     ExitCode::SUCCESS

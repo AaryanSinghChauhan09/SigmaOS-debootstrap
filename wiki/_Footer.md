@@ -1,0 +1,1 @@
+**SigmaOS-debootstrap** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-debootstrap) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-debootstrap/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)

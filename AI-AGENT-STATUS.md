@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-debootstrap
 - **Description:** Base system builder: Packages index resolution, .deb download/extract, apt sources
-- **Implementation:** Rust — 3 source file(s), ~911 LOC + 1 shell script(s), ~79 LOC
+- **Implementation:** Rust — 3 source file(s), ~911 LOC + 2 shell script(s), ~205 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 2
-- **Last commit:** skills: add Kali Linux benchmarks to parity skill (2026-12-24)
+- **Last commit:** docs(wiki): add _Sidebar.md navigation generated from wiki pages (2027-01-01)
 - **Working tree:** clean
 
 ## Connection status

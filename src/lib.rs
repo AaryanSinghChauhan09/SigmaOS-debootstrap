@@ -642,6 +642,185 @@ pub fn plan_for_arch(
     dependency_closure_arch(roots, &index_by_name(pkgs), arch)
 }
 
+// ─── ARM SBC cross-compilation sysroot profiles ───────────────────────────────
+
+/// A named ARM SBC board profile for cross-compilation sysroot builds.
+///
+/// Each profile specifies the target Debian architecture, a list of
+/// essential packages to bootstrap, and board-specific firmware/dtb
+/// packages that must be present in the sysroot for first-boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SbcProfile {
+    /// Short board name (slug), e.g. `"rpi4"`.
+    pub board: String,
+    /// Human-readable board name.
+    pub display_name: String,
+    /// Debian architecture, e.g. `"arm64"`.
+    pub arch: String,
+    /// Kernel package name in the Debian/Ubuntu/SigmaOS archive.
+    pub kernel_package: String,
+    /// Board-specific firmware and device-tree packages.
+    pub firmware_packages: Vec<String>,
+    /// Base packages always included in the sysroot (beyond the debootstrap set).
+    pub extra_packages: Vec<String>,
+    /// U-Boot or extlinux boot script template identifier.
+    pub bootloader_type: SbcBootloader,
+    /// Device-tree blob filename (relative to `/boot/dtbs/`), if applicable.
+    pub dtb_file: Option<String>,
+}
+
+/// The boot mechanism used by the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SbcBootloader {
+    /// Raspberry Pi `config.txt` + `cmdline.txt` (firmware-controlled).
+    RpiConfig,
+    /// U-Boot with `extlinux/extlinux.conf`.
+    Extlinux,
+    /// U-Boot with `uEnv.txt`.
+    UEnvTxt,
+    /// UEFI boot (e.g. RPi5 with UEFI firmware installed).
+    Uefi,
+}
+
+impl SbcBootloader {
+    /// Human-readable name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RpiConfig => "rpi-config",
+            Self::Extlinux => "extlinux",
+            Self::UEnvTxt => "uenv-txt",
+            Self::Uefi => "uefi",
+        }
+    }
+}
+
+/// Built-in SBC profiles for common single-board computers.
+///
+/// Returns a profile for the given board slug, or `None` for unknown boards.
+///
+/// Supported board slugs:
+/// - `rpi4`, `rpi5` — Raspberry Pi 4 / Pi 5
+/// - `orangepi5` — Orange Pi 5 (RK3588S)
+/// - `rock5b` — ROCK 5B (RK3588)
+/// - `riscv64virt` — RISC-V 64-bit virtual/QEMU (riscv64 arch)
+pub fn sbc_profile(board: &str) -> Option<SbcProfile> {
+    match board {
+        "rpi4" => Some(SbcProfile {
+            board: "rpi4".into(),
+            display_name: "Raspberry Pi 4 Model B".into(),
+            arch: "arm64".into(),
+            kernel_package: "linux-image-raspi".into(),
+            firmware_packages: vec![
+                "raspi-firmware".into(),
+                "firmware-brcm80211".into(),
+                "wireless-regdb".into(),
+            ],
+            extra_packages: vec!["cloud-initramfs-growroot".into(), "systemd-resolved".into()],
+            bootloader_type: SbcBootloader::RpiConfig,
+            dtb_file: Some("broadcom/bcm2711-rpi-4-b.dtb".into()),
+        }),
+        "rpi5" => Some(SbcProfile {
+            board: "rpi5".into(),
+            display_name: "Raspberry Pi 5".into(),
+            arch: "arm64".into(),
+            kernel_package: "linux-image-raspi".into(),
+            firmware_packages: vec![
+                "raspi-firmware".into(),
+                "firmware-brcm80211".into(),
+                "wireless-regdb".into(),
+            ],
+            extra_packages: vec!["cloud-initramfs-growroot".into()],
+            bootloader_type: SbcBootloader::RpiConfig,
+            dtb_file: Some("broadcom/bcm2712-rpi-5-b.dtb".into()),
+        }),
+        "orangepi5" => Some(SbcProfile {
+            board: "orangepi5".into(),
+            display_name: "Orange Pi 5 (RK3588S)".into(),
+            arch: "arm64".into(),
+            kernel_package: "linux-image-rockchip-rk3588".into(),
+            firmware_packages: vec![
+                "firmware-linux-free".into(),
+                "wireless-regdb".into(),
+                "u-boot-menu".into(),
+            ],
+            extra_packages: vec!["initramfs-tools".into()],
+            bootloader_type: SbcBootloader::Extlinux,
+            dtb_file: Some("rockchip/rk3588s-orangepi-5.dtb".into()),
+        }),
+        "rock5b" => Some(SbcProfile {
+            board: "rock5b".into(),
+            display_name: "ROCK 5B (RK3588)".into(),
+            arch: "arm64".into(),
+            kernel_package: "linux-image-rockchip-rk3588".into(),
+            firmware_packages: vec![
+                "firmware-linux-free".into(),
+                "wireless-regdb".into(),
+                "u-boot-menu".into(),
+            ],
+            extra_packages: vec!["initramfs-tools".into()],
+            bootloader_type: SbcBootloader::Extlinux,
+            dtb_file: Some("rockchip/rk3588-rock-5b.dtb".into()),
+        }),
+        "riscv64virt" => Some(SbcProfile {
+            board: "riscv64virt".into(),
+            display_name: "RISC-V 64-bit Virtual (QEMU/virt)".into(),
+            arch: "riscv64".into(),
+            kernel_package: "linux-image-riscv64".into(),
+            firmware_packages: vec!["opensbi".into(), "u-boot-qemu".into()],
+            extra_packages: vec!["initramfs-tools".into()],
+            bootloader_type: SbcBootloader::UEnvTxt,
+            dtb_file: None,
+        }),
+        _ => None,
+    }
+}
+
+/// Return the list of all known board slugs.
+pub fn sbc_boards() -> &'static [&'static str] {
+    &["rpi4", "rpi5", "orangepi5", "rock5b", "riscv64virt"]
+}
+
+/// Build the full package list for a sysroot build: debootstrap minbase +
+/// kernel + firmware + extra packages.
+///
+/// This list is suitable as input to [`plan_for_arch`] against the target
+/// arch's Packages index.
+pub fn sbc_package_list(profile: &SbcProfile) -> Vec<String> {
+    let mut pkgs = vec![
+        // Essential debootstrap minbase subset.
+        "base-files".into(),
+        "base-passwd".into(),
+        "bash".into(),
+        "coreutils".into(),
+        "diffutils".into(),
+        "e2fsprogs".into(),
+        "findutils".into(),
+        "grep".into(),
+        "gzip".into(),
+        "hostname".into(),
+        "init".into(),
+        "libacl1".into(),
+        "libc6".into(),
+        "login".into(),
+        "ncurses-base".into(),
+        "sed".into(),
+        "sysvinit-utils".into(),
+        "tar".into(),
+        "util-linux".into(),
+        // Networking essentials.
+        "iproute2".into(),
+        "iputils-ping".into(),
+        "systemd-networkd".into(),
+        "systemd-resolved".into(),
+        "openssh-server".into(),
+        // Kernel.
+        profile.kernel_package.clone(),
+    ];
+    pkgs.extend(profile.firmware_packages.iter().cloned());
+    pkgs.extend(profile.extra_packages.iter().cloned());
+    pkgs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,5 +986,76 @@ mod tests {
         assert!(arch
             .chars()
             .all(|c| c.is_alphanumeric() || c == '_' || c == '-'));
+    }
+
+    // ─── SBC profile tests ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_sbc_profile_rpi4_aaa() {
+        // Arrange & Act
+        let p = sbc_profile("rpi4").unwrap();
+        // Assert
+        assert_eq!(p.arch, "arm64");
+        assert_eq!(p.bootloader_type, SbcBootloader::RpiConfig);
+        assert!(p.firmware_packages.contains(&"raspi-firmware".to_string()));
+        assert!(p.dtb_file.as_deref().unwrap().contains("bcm2711"));
+        assert_eq!(p.bootloader_type.name(), "rpi-config");
+    }
+
+    #[test]
+    fn test_sbc_profile_rpi5_aaa() {
+        let p = sbc_profile("rpi5").unwrap();
+        assert_eq!(p.arch, "arm64");
+        assert!(p.dtb_file.as_deref().unwrap().contains("bcm2712"));
+    }
+
+    #[test]
+    fn test_sbc_profile_orangepi5_aaa() {
+        let p = sbc_profile("orangepi5").unwrap();
+        assert_eq!(p.arch, "arm64");
+        assert_eq!(p.bootloader_type, SbcBootloader::Extlinux);
+        assert!(p.dtb_file.as_deref().unwrap().contains("rk3588s"));
+    }
+
+    #[test]
+    fn test_sbc_profile_rock5b_aaa() {
+        let p = sbc_profile("rock5b").unwrap();
+        assert_eq!(p.bootloader_type, SbcBootloader::Extlinux);
+        assert!(p.dtb_file.as_deref().unwrap().contains("rk3588"));
+    }
+
+    #[test]
+    fn test_sbc_profile_riscv64_aaa() {
+        let p = sbc_profile("riscv64virt").unwrap();
+        assert_eq!(p.arch, "riscv64");
+        assert_eq!(p.bootloader_type, SbcBootloader::UEnvTxt);
+        assert!(p.dtb_file.is_none());
+    }
+
+    #[test]
+    fn test_sbc_profile_unknown_returns_none_aaa() {
+        assert!(sbc_profile("unknown_board_xyz").is_none());
+    }
+
+    #[test]
+    fn test_sbc_all_boards_have_profiles_aaa() {
+        // Every slug in sbc_boards() must resolve.
+        for board in sbc_boards() {
+            assert!(
+                sbc_profile(board).is_some(),
+                "missing profile for board '{board}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sbc_package_list_includes_kernel_and_firmware_aaa() {
+        let p = sbc_profile("rpi4").unwrap();
+        let pkgs = sbc_package_list(&p);
+        assert!(pkgs.contains(&"linux-image-raspi".to_string()));
+        assert!(pkgs.contains(&"raspi-firmware".to_string()));
+        assert!(pkgs.contains(&"libc6".to_string()));
+        // Must not be empty
+        assert!(pkgs.len() > 10);
     }
 }

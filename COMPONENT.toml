@@ -3,15 +3,15 @@ name = "SigmaOS-debootstrap"
 tier = 3
 stability = "beta"
 language = "rust"
-description = "Base system builder: Packages index resolution, .deb download/extract, apt sources, foreign-arch via qemu-user-static"
+description = "Base system builder: Packages index resolution, .deb download/extract, apt sources, foreign-arch via qemu-user-static; ARM SBC cross-compilation sysroot profiles (RPi4/5, OrangePi5, Rock5B, RISC-V)"
 license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
-provides = ["sigmaos-debootstrap", "foreign-arch-bootstrap", "qemu-user-static-setup"]
+provides = ["sigmaos-debootstrap", "foreign-arch-bootstrap", "qemu-user-static-setup", "sbc-profiles", "arm-sbc-sysroot"]
 depends_on = []
 
 [maturity]
 status = "Implemented"
-test_evidence = "cargo test: 12 lib + 2 integration tests green; fmt/clippy clean; --foreign flag for arm64/armhf/riscv64/ppc64el/s390x on amd64 host"
-next_milestone = "debootstrap second-stage (chroot dpkg --configure -a); cross-compile sysroot profiles for ARM SBCs"
+test_evidence = "cargo test: 20 lib + 2 integration tests green; fmt/clippy clean; SBC profiles: rpi4/rpi5/orangepi5/rock5b/riscv64virt (arch/bootloader/dtb/package-list); --foreign flag for arm64/armhf/riscv64/ppc64el/s390x on amd64 host"
+next_milestone = "debootstrap second-stage (chroot dpkg --configure -a); sbc_profile exposed in sigmaos-debootstrap CLI; auto-detect from DT compatible string"

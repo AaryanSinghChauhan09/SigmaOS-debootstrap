@@ -1,6 +1,6 @@
 ## SigmaOS-debootstrap
 
-- [Home](Home.md) — SigmaOS-debootstrap Wiki
+- [Home](Home.md)
 - [debootstrap_Wiki](debootstrap_Wiki.md) — SigmaOS-debootstrap Component Wiki
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-debootstrap — Regression Matrix
 - [SIGMAOS-DEBOOTSTRAP_Wiki](SIGMAOS-DEBOOTSTRAP_Wiki.md) — SigmaOS-SigmaOS-debootstrap Component Wiki

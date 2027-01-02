@@ -9,7 +9,7 @@ Apply this skill before finalizing any code, config, or script change in `SigmaO
 
 ## 1. Observed Baseline
 
-- **Language:** `Rust` · **Source Files:** 2 (987 LOC) · **Dedicated Test Files:** 1
+- **Language:** `Rust` · **Source Files:** 2 (1221 LOC) · **Dedicated Test Files:** 1
 - **Rust `#![forbid(unsafe_code)]`:** Enabled
 
 ## 2. Test Design Standards (AAA + FIRST)

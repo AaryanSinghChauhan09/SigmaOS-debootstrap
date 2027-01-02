@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [debootstrap_Wiki](debootstrap_Wiki.md) — SigmaOS-debootstrap Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-debootstrap — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-debootstrap — Regression Matrix
 - [SIGMAOS-DEBOOTSTRAP_Wiki](SIGMAOS-DEBOOTSTRAP_Wiki.md) — SigmaOS-SigmaOS-debootstrap Component Wiki
 
